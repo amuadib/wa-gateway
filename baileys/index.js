@@ -20,6 +20,7 @@ const {
   Browsers,
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   DisconnectReason,
   downloadMediaMessage,
 } = require("@whiskeysockets/baileys");
@@ -292,6 +293,27 @@ async function getWaVersion() {
   if (cachedWaVersion && Date.now() - cachedWaVersionAt < sixHoursMs) {
     return cachedWaVersion;
   }
+
+  // Primary: fetch live WhatsApp Web revision directly from web.whatsapp.com/sw.js
+  // (avoids 405 Connection Failure when Baileys GitHub Defaults/index.ts lags behind live WA)
+  try {
+    const waWebResult = await Promise.race([
+      fetchLatestWaWebVersion(),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("fetchLatestWaWebVersion timeout")), 4000)
+      ),
+    ]);
+    if (waWebResult && waWebResult.isLatest && Array.isArray(waWebResult.version)) {
+      cachedWaVersion = waWebResult.version;
+      cachedWaVersionAt = Date.now();
+      console.log("Resolved live WA Web version:", cachedWaVersion.join("."));
+      return cachedWaVersion;
+    }
+  } catch (e) {
+    console.warn("fetchLatestWaWebVersion failed:", e.message);
+  }
+
+  // Fallback: fetchLatestBaileysVersion from GitHub
   try {
     const result = await Promise.race([
       fetchLatestBaileysVersion(),
@@ -442,6 +464,12 @@ async function createClient(id, options = {}) {
         lastDisconnect?.error?.message ||
         (reason ? `Status code ${reason}` : "Connection closed");
       lastErrors[id] = reason ? `${reasonMsg} (code ${reason})` : reasonMsg;
+
+      // If WhatsApp rejects client version with 405, clear cached version so next attempt fetches fresh
+      if (reason === 405) {
+        cachedWaVersion = null;
+        cachedWaVersionAt = 0;
+      }
 
       const isQrTimeout =
         hadQr &&
