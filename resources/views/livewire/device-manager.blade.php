@@ -171,6 +171,11 @@
                                             <div class="mt-1 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">Terputus: {{ $device->disconnected_at }}</div>
                                         @endif
                                     @endif
+                                    @if(!empty($deviceErrors[$device->id]))
+                                        <div class="mt-1.5 text-[11px] text-rose-600 dark:text-rose-400 break-words">
+                                            {{ $deviceErrors[$device->id] }}
+                                        </div>
+                                    @endif
                                 </div>
                             @endif
                         </div>
@@ -184,8 +189,25 @@
                         @if($canManage)
                             <div class="flex items-center gap-1.5">
                                 @if(!$isConnected)
-                                    <button wire:click="reconnectDevice('{{ $device->id }}')" wire:loading.attr="disabled" class="btn-secondary text-xs py-1.5 px-2.5">
-                                        Reconnect
+                                    <button
+                                        wire:click="reconnectDevice('{{ $device->id }}')"
+                                        wire:loading.attr="disabled"
+                                        wire:target="reconnectDevice('{{ $device->id }}'),resetQrDevice('{{ $device->id }}')"
+                                        class="btn-secondary text-xs py-1.5 px-2.5"
+                                    >
+                                        <span wire:loading.remove wire:target="reconnectDevice('{{ $device->id }}')">Reconnect</span>
+                                        <span wire:loading wire:target="reconnectDevice('{{ $device->id }}')">Menghubungkan...</span>
+                                    </button>
+                                    <button
+                                        wire:click="resetQrDevice('{{ $device->id }}')"
+                                        wire:confirm="Reset sesi kredensial device {{ $device->id }} dan buat QR Code baru?"
+                                        wire:loading.attr="disabled"
+                                        wire:target="reconnectDevice('{{ $device->id }}'),resetQrDevice('{{ $device->id }}')"
+                                        class="px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-500/30 bg-amber-50/70 dark:bg-amber-500/10 text-xs font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-500/20 disabled:opacity-50 transition"
+                                        title="Hapus kredensial sesi lama dan paksa generate QR Code baru"
+                                    >
+                                        <span wire:loading.remove wire:target="resetQrDevice('{{ $device->id }}')">Reset QR</span>
+                                        <span wire:loading wire:target="resetQrDevice('{{ $device->id }}')">Resetting...</span>
                                     </button>
                                 @endif
                                 <button wire:click="deleteDevice('{{ $device->id }}')" wire:confirm="Hapus device {{ $device->id }} beserta sesinya?" class="px-2.5 py-1.5 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition">

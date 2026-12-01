@@ -28,6 +28,59 @@ class DeviceManager extends Component
     // QR Zoom Modal
     public ?string $zoomQrId = null;
 
+    // Last error message returned by Baileys per device ID
+    public array $deviceErrors = [];
+
+    protected function applySessionState(BaileySession $device, array $res): string
+    {
+        if (! empty($res['connected'])) {
+            $device->update([
+                'status' => 'Connected',
+                'qr' => '',
+                'disconnected_at' => null,
+            ]);
+            unset($this->deviceErrors[$device->id]);
+
+            return 'Connected';
+        }
+
+        if (! empty($res['qr'])) {
+            $device->update([
+                'status' => 'Pending',
+                'qr' => $res['qr'],
+            ]);
+            unset($this->deviceErrors[$device->id]);
+
+            return 'QR';
+        }
+
+        if (! empty($res['connecting'])) {
+            if ($device->status !== 'Pending') {
+                $device->update(['status' => 'Pending']);
+            }
+            if (! empty($res['lastError'])) {
+                $this->deviceErrors[$device->id] = $res['lastError'];
+            } else {
+                unset($this->deviceErrors[$device->id]);
+            }
+
+            return 'Pending';
+        }
+
+        $device->update([
+            'status' => 'Disconnected',
+            'qr' => '',
+            'disconnected_at' => $device->disconnected_at ?: now(),
+        ]);
+
+        $err = $res['lastError'] ?? ($res['message'] ?? null);
+        if ($err && $err !== 'credentials present (not connected)' && $err !== 'session not found') {
+            $this->deviceErrors[$device->id] = $err;
+        }
+
+        return 'Disconnected';
+    }
+
     protected function allowedGroupIds(): ?array
     {
         $user = auth()->user();
@@ -78,7 +131,7 @@ class DeviceManager extends Component
 
         $res = $baileys->createSession(trim($this->deviceId));
 
-        BaileySession::create([
+        $device = BaileySession::create([
             'id' => trim($this->deviceId),
             'group_id' => (int) $this->groupId,
             'user_id' => auth()->id(),
@@ -88,13 +141,20 @@ class DeviceManager extends Component
         $this->showCreateModal = false;
 
         if (! empty($res['status'])) {
-            $this->dispatch('notify', type: 'success', message: "Device {$this->deviceId} dibuat. Tunggu QR muncul untuk scan.");
+            $state = $this->applySessionState($device, $res);
+            $msg = match ($state) {
+                'Connected' => "Device {$this->deviceId} langsung tersambung.",
+                'QR' => "Device {$this->deviceId} dibuat. Silakan scan QR Code.",
+                'Pending' => "Device {$this->deviceId} dibuat. Tunggu QR muncul untuk scan.",
+                default => "Device {$this->deviceId} dibuat namun gagal terhubung: " . ($this->deviceErrors[$device->id] ?? 'Periksa log Baileys.'),
+            };
+            $this->dispatch('notify', type: $state === 'Disconnected' ? 'error' : 'success', message: $msg);
         } else {
             $this->dispatch('notify', type: 'error', message: $res['message'] ?? 'Device tersimpan di DB, tetapi gagal menghubungi engine Baileys.');
         }
     }
 
-    public function reconnectDevice(string $id, BaileysService $baileys): void
+    public function reconnectDevice(string $id, BaileysService $baileys, bool $reset = false): void
     {
         $device = BaileySession::findOrFail($id);
         if (! $this->canManage($device)) {
@@ -104,16 +164,28 @@ class DeviceManager extends Component
         }
 
         $device->update(['status' => 'Pending', 'qr' => '']);
-        $res = $baileys->reconnectSession($id);
+        unset($this->deviceErrors[$id]);
 
-        if (! empty($res['connected'])) {
-            $device->update(['status' => 'Connected', 'qr' => '', 'disconnected_at' => null]);
-            $this->dispatch('notify', type: 'success', message: "Device {$id} berhasil tersambung kembali.");
-        } elseif (! empty($res['status'])) {
-            $this->dispatch('notify', type: 'success', message: $res['message'] ?? "Reconnect {$id} dimulai. Cek QR jika diminta.");
+        $res = $baileys->reconnectSession($id, $reset);
+
+        if (! empty($res['status'])) {
+            $state = $this->applySessionState($device, $res);
+            match ($state) {
+                'Connected' => $this->dispatch('notify', type: 'success', message: "Device {$id} berhasil tersambung kembali."),
+                'QR' => $this->dispatch('notify', type: 'success', message: "QR Code untuk {$id} siap. Silakan scan dengan WhatsApp."),
+                'Pending' => $this->dispatch('notify', type: 'success', message: "Reconnect {$id} sedang diproses. Tunggu beberapa detik."),
+                default => $this->dispatch('notify', type: 'error', message: "Reconnect {$id} berhenti: " . ($this->deviceErrors[$id] ?? ($res['message'] ?? 'Koneksi ditolak WhatsApp.'))),
+            };
         } else {
-            $this->dispatch('notify', type: 'error', message: $res['message'] ?? 'Gagal melakukan reconnect.');
+            $device->update(['status' => 'Disconnected', 'qr' => '', 'disconnected_at' => now()]);
+            $this->deviceErrors[$id] = $res['message'] ?? 'Engine Baileys tidak merespons.';
+            $this->dispatch('notify', type: 'error', message: $this->deviceErrors[$id]);
         }
+    }
+
+    public function resetQrDevice(string $id, BaileysService $baileys): void
+    {
+        $this->reconnectDevice($id, $baileys, true);
     }
 
     public function syncStatus(string $id, BaileysService $baileys): void
@@ -128,14 +200,9 @@ class DeviceManager extends Component
         $res = $baileys->validateSession($id);
 
         if (! empty($res['status'])) {
-            $newStatus = ! empty($res['connected']) ? 'Connected' : 'Disconnected';
-            $update = ['status' => $newStatus];
-            if ($newStatus === 'Connected') {
-                $update['qr'] = '';
-                $update['disconnected_at'] = null;
-            }
-            $device->update($update);
-            $this->dispatch('notify', type: 'success', message: "Status {$id}: {$newStatus} ({$res['message']}).");
+            $state = $this->applySessionState($device, $res);
+            $label = $state === 'QR' ? 'Menunggu Scan QR' : $state;
+            $this->dispatch('notify', type: 'success', message: "Status {$id}: {$label} ({$res['message']}).");
         } else {
             $this->dispatch('notify', type: 'error', message: $res['message'] ?? 'Gagal memeriksa status device.');
         }
@@ -191,6 +258,8 @@ class DeviceManager extends Component
             ->orderBy('nama')
             ->get();
 
+        $engine = $baileys->health();
+
         $devices = BaileySession::with('grup', 'creator')
             ->when($user && ! $user->isAdmin(), fn ($q) => $q->where('user_id', $user->id))
             ->when($this->groupFilter !== '', fn ($q) => $q->where('group_id', $this->groupFilter))
@@ -198,6 +267,18 @@ class DeviceManager extends Component
             ->orderByRaw("FIELD(status, 'Connected', 'Pending', 'Disconnected')")
             ->orderBy('id')
             ->get();
+
+        // Fallback sync: pull QR directly from Baileys ifPending without QR (e.g. if webhook failed)
+        if (! empty($engine['online'])) {
+            foreach ($devices as $dev) {
+                if ($dev->status === 'Pending' && empty($dev->qr)) {
+                    $valRes = $baileys->validateSession($dev->id, 2);
+                    if (! empty($valRes['status'])) {
+                        $this->applySessionState($dev, $valRes);
+                    }
+                }
+            }
+        }
 
         $zoomDevice = $this->zoomQrId ? $devices->firstWhere('id', $this->zoomQrId) : null;
         if ($zoomDevice && $zoomDevice->status === 'Connected') {
@@ -208,7 +289,7 @@ class DeviceManager extends Component
         return view('livewire.device-manager', [
             'devices' => $devices,
             'groups' => $groups,
-            'engine' => $baileys->health(),
+            'engine' => $engine,
             'zoomDevice' => $zoomDevice,
         ]);
     }

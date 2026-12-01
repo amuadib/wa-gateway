@@ -75,10 +75,11 @@ class BaileysService
         }
     }
 
-    public function reconnectSession(string $id): array
+    public function reconnectSession(string $id, bool $reset = false): array
     {
         try {
-            $res = $this->client(15)->get($this->baseUrl.'/api/sessions/'.rawurlencode($id).'/reconnect');
+            $query = $reset ? ['reset' => '1'] : [];
+            $res = $this->client(15)->get($this->baseUrl.'/api/sessions/'.rawurlencode($id).'/reconnect', $query);
 
             return $res->json() ?? ['status' => $res->successful(), 'message' => 'Reconnect diproses'];
         } catch (Throwable $e) {
@@ -86,10 +87,10 @@ class BaileysService
         }
     }
 
-    public function validateSession(string $id): array
+    public function validateSession(string $id, int $timeout = 6): array
     {
         try {
-            $res = $this->client(6)->get($this->baseUrl.'/api/sessions/'.rawurlencode($id).'/validate');
+            $res = $this->client($timeout)->get($this->baseUrl.'/api/sessions/'.rawurlencode($id).'/validate');
 
             return $res->json() ?? ['status' => false, 'message' => 'Tidak ada respon'];
         } catch (Throwable $e) {

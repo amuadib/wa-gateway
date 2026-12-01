@@ -27,6 +27,8 @@ class BaileysV7APIWebhookController extends Controller
 
         //Sessions
         if ($event == 'qrcode.updated') {
+            $update['event'] = $event;
+            $update['status'] = 'Pending';
             $update['qr'] = $data['data']['qr'] ?? '';
         }
         if ($event == 'connection.update') {
@@ -43,11 +45,25 @@ class BaileysV7APIWebhookController extends Controller
                 }
 
                 if ($data['data']['status'] == 'disconnected') {
+                    $existingSession = !empty($data['sessionId']) ? BaileySession::find($data['sessionId']) : null;
+                    $wasConnected = $existingSession && $existingSession->status === 'Connected';
+                    $reasonDetail = $data['data']['error'] ?? null;
+
+                    if ($reasonDetail) {
+                        Log::warning('Device ' . ($data['sessionId'] ?? '-') . ' disconnected: ' . $reasonDetail);
+                    }
+
                     $update['status'] = 'Disconnected';
                     $update['qr'] = '';
                     $update['disconnected_at'] = date('Y-m-d H:i:s');
                     event(new DeviceDisconnected(['sessionId' => $data['sessionId']]));
-                    TelegramService::sendNotifikasi('[' . date('Y-m-d H:i:s') . '] Error: Device ' . $data['sessionId'] . ' Disconnected');
+                    if ($wasConnected) {
+                        $msg = '[' . date('Y-m-d H:i:s') . '] Error: Device ' . $data['sessionId'] . ' Disconnected';
+                        if ($reasonDetail) {
+                            $msg .= ' (' . $reasonDetail . ')';
+                        }
+                        TelegramService::sendNotifikasi($msg);
+                    }
                 }
             }
         }
