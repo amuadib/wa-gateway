@@ -475,11 +475,13 @@ async function createClient(id, options = {}) {
         hadQr &&
         (reason === DisconnectReason.timedOut ||
           /qr refs/i.test(reasonMsg));
+      // Note: Do NOT include DisconnectReason.badSession (500) here because Baileys
+      // maps generic stream errors such as "Stream Errored (ack)" to 500 even when
+      // session credentials are still completely valid.
       const terminalCredentialReasons = [
         DisconnectReason.loggedOut,           // 401
         DisconnectReason.forbidden,           // 403
         DisconnectReason.multideviceMismatch, // 411
-        DisconnectReason.badSession,          // 500
       ];
       const isTerminalCreds = terminalCredentialReasons.includes(reason);
       const isConflict = reason === DisconnectReason.connectionReplaced; // 440
