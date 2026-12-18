@@ -12,6 +12,14 @@ class Pm2Service
 
     protected string $ecosystemPath;
 
+    protected ?string $cachedNodeBin = null;
+
+    protected bool $nodeBinResolved = false;
+
+    protected ?string $cachedPm2Bin = null;
+
+    protected bool $pm2BinResolved = false;
+
     public function __construct()
     {
         $this->appName = (string) env('PM2_APP_NAME', 'wa-baileys');
@@ -149,14 +157,18 @@ class Pm2Service
     {
         $command = $this->buildCommand($args);
         if ($command === null) {
+            $baseBaileys = base_path('baileys');
+
             return [
                 'ok' => false,
-                'output' => 'Binary Node.js atau PM2 tidak ditemukan. Atur PM2_NODE_BIN & PM2_BIN di .env.',
+                'output' => "Binary PM2 tidak ditemukan oleh PHP web server. Pastikan PM2 terinstal & dapat diakses (misal: npm install -g pm2 atau cd {$baseBaileys} && npm install pm2), lalu atur PM2_NODE_BIN & PM2_BIN di file .env (cek path via SSH: which node && which pm2).",
             ];
         }
 
         try {
-            $env = $this->buildEnvironment($command[0]);
+            $isWindows = DIRECTORY_SEPARATOR === '\\';
+            $nodeBin = $this->resolveNodeBin($isWindows);
+            $env = $this->buildEnvironment($command[0], $nodeBin);
             $process = new Process($command, base_path(), $env, null, 25);
             $process->run();
 
@@ -187,7 +199,7 @@ class Pm2Service
             return null;
         }
 
-        // Prefer invoking Node directly with PM2 JS entry point to avoid cmd.exe popups on Windows
+        // Invoke Node directly only when pm2Bin is known to be a PM2 JS entrypoint
         if ($nodeBin !== null && $this->isJsScript($pm2Bin)) {
             return array_merge([$nodeBin, $pm2Bin], $pm2Args);
         }
@@ -197,9 +209,14 @@ class Pm2Service
 
     public function resolveNodeBin(bool $isWindows): ?string
     {
-        $configured = trim((string) env('PM2_NODE_BIN', ''));
-        if ($configured !== '' && $this->isValidOrUntestablePath($configured)) {
-            return $configured;
+        if ($this->nodeBinResolved) {
+            return $this->cachedNodeBin;
+        }
+
+        $this->nodeBinResolved = true;
+        $configured = $this->cleanEnvBin('PM2_NODE_BIN');
+        if ($configured !== null && $this->isExecutableAvailable($configured, $isWindows)) {
+            return $this->cachedNodeBin = $configured;
         }
 
         $candidates = $isWindows
@@ -209,33 +226,43 @@ class Pm2Service
                 'C:\\Program Files (x86)\\nodejs\\node.exe',
             ]
             : [
-                '/usr/bin/node',
                 '/usr/local/bin/node',
+                '/usr/bin/node',
+                '/opt/plesk/node/24/bin/node',
                 '/opt/plesk/node/22/bin/node',
                 '/opt/plesk/node/20/bin/node',
+                '/opt/plesk/node/18/bin/node',
             ];
 
-        foreach ($candidates as $path) {
-            if ($this->safeIsFile($path)) {
-                return $path;
-            }
-        }
+        $found = $this->findExecutable($candidates, $isWindows ? 'node.exe' : 'node', $isWindows);
 
-        return $isWindows ? 'node.exe' : 'node';
+        return $this->cachedNodeBin = $found;
     }
 
     public function resolvePm2Bin(bool $isWindows, ?string $nodeBin): ?string
     {
-        $configured = trim((string) env('PM2_BIN', ''));
-        if ($configured !== '' && $this->isValidOrUntestablePath($configured)) {
-            return $configured;
+        if ($this->pm2BinResolved) {
+            return $this->cachedPm2Bin;
         }
 
-        $candidates = [];
-        if ($nodeBin && $this->safeIsFile($nodeBin)) {
+        $this->pm2BinResolved = true;
+        $configured = $this->cleanEnvBin('PM2_BIN');
+        if ($configured !== null && $this->isExecutableAvailable($configured, $isWindows, allowJs: true)) {
+            return $this->cachedPm2Bin = $configured;
+        }
+
+        $candidates = [
+            base_path('baileys'.DIRECTORY_SEPARATOR.'node_modules'.DIRECTORY_SEPARATOR.'pm2'.DIRECTORY_SEPARATOR.'bin'.DIRECTORY_SEPARATOR.'pm2'),
+            base_path('node_modules'.DIRECTORY_SEPARATOR.'pm2'.DIRECTORY_SEPARATOR.'bin'.DIRECTORY_SEPARATOR.'pm2'),
+        ];
+
+        if ($nodeBin && (str_contains($nodeBin, '/') || str_contains($nodeBin, '\\'))) {
             $nodeDir = dirname($nodeBin);
             $candidates[] = $nodeDir.DIRECTORY_SEPARATOR.'node_modules'.DIRECTORY_SEPARATOR.'pm2'.DIRECTORY_SEPARATOR.'bin'.DIRECTORY_SEPARATOR.'pm2';
             $candidates[] = dirname($nodeDir).DIRECTORY_SEPARATOR.'lib'.DIRECTORY_SEPARATOR.'node_modules'.DIRECTORY_SEPARATOR.'pm2'.DIRECTORY_SEPARATOR.'bin'.DIRECTORY_SEPARATOR.'pm2';
+            if (! $isWindows) {
+                $candidates[] = $nodeDir.'/pm2';
+            }
         }
 
         if ($isWindows) {
@@ -245,37 +272,154 @@ class Pm2Service
             }
             $candidates[] = 'C:\\Programs\\nvm4w\\nodejs\\node_modules\\pm2\\bin\\pm2';
         } else {
-            $candidates[] = '/usr/local/bin/pm2';
-            $candidates[] = '/usr/bin/pm2';
+            $candidates = array_merge($candidates, [
+                '/usr/local/bin/pm2',
+                '/usr/bin/pm2',
+                '/usr/local/lib/node_modules/pm2/bin/pm2',
+                '/usr/lib/node_modules/pm2/bin/pm2',
+                '/opt/plesk/node/24/bin/pm2',
+                '/opt/plesk/node/22/bin/pm2',
+                '/opt/plesk/node/20/bin/pm2',
+                '/opt/plesk/node/18/bin/pm2',
+                '/opt/plesk/node/24/lib/node_modules/pm2/bin/pm2',
+                '/opt/plesk/node/22/lib/node_modules/pm2/bin/pm2',
+                '/opt/plesk/node/20/lib/node_modules/pm2/bin/pm2',
+                '/opt/plesk/node/18/lib/node_modules/pm2/bin/pm2',
+            ]);
         }
 
+        $found = $this->findExecutable($candidates, 'pm2', $isWindows, allowJs: true);
+
+        return $this->cachedPm2Bin = $found;
+    }
+
+    protected function cleanEnvBin(string $key): ?string
+    {
+        $val = trim((string) env($key, ''));
+        if ($val === '' || str_starts_with($val, '/path/to/')) {
+            return null;
+        }
+
+        return $val;
+    }
+
+    protected function findExecutable(array $candidates, string $commandName, bool $isWindows, bool $allowJs = false): ?string
+    {
         foreach ($candidates as $path) {
             if ($this->safeIsFile($path)) {
                 return $path;
             }
         }
 
-        return 'pm2';
+        if (! function_exists('proc_open')) {
+            return null;
+        }
+
+        if ($isWindows) {
+            try {
+                $p = new Process(['where', $commandName]);
+                $p->setTimeout(2);
+                $p->run();
+                if ($p->isSuccessful()) {
+                    $lines = array_values(array_filter(array_map('trim', explode("\n", $p->getOutput()))));
+                    foreach ($lines as $line) {
+                        if ($line !== '') {
+                            return $line;
+                        }
+                    }
+                }
+            } catch (Throwable) {
+            }
+
+            return null;
+        }
+
+        // On Linux (including Plesk open_basedir), probe candidates & PATH via shell
+        $checkFlag = $allowJs ? '-r' : '-x';
+        $quotedCandidates = implode(' ', array_map('escapeshellarg', $candidates));
+        $extraPaths = '/usr/local/bin:/usr/bin:/bin:/opt/plesk/node/24/bin:/opt/plesk/node/22/bin:/opt/plesk/node/20/bin:/opt/plesk/node/18/bin';
+        $script = 'for p in '.$quotedCandidates.'; do [ -f "$p" ] && [ '.$checkFlag.' "$p" ] && printf "%s" "$p" && exit 0; done; '
+            .'PATH="$PATH:'.$extraPaths.':$HOME/.npm-global/bin"; '
+            .'for d in "$HOME"/.nvm/versions/node/*/bin; do [ -d "$d" ] && PATH="$PATH:$d"; done; '
+            .'command -v '.escapeshellarg($commandName).' 2>/dev/null';
+
+        try {
+            $p = new Process(['/bin/sh', '-c', $script], base_path());
+            $p->setTimeout(3);
+            $p->run();
+            if ($p->isSuccessful()) {
+                $out = trim($p->getOutput());
+                if ($out !== '') {
+                    return $out;
+                }
+            }
+        } catch (Throwable) {
+        }
+
+        return null;
     }
 
-    protected function buildEnvironment(string $binary): array
+    protected function isExecutableAvailable(string $path, bool $isWindows, bool $allowJs = false): bool
+    {
+        if ($this->safeIsFile($path)) {
+            return true;
+        }
+
+        if (! function_exists('proc_open')) {
+            return $this->isValidOrUntestablePath($path);
+        }
+
+        if ($isWindows) {
+            if (! str_contains($path, '/') && ! str_contains($path, '\\')) {
+                return $this->findExecutable([], $path, true, $allowJs) !== null;
+            }
+
+            return $this->isValidOrUntestablePath($path);
+        }
+
+        $hasSep = str_contains($path, '/');
+        $checkFlag = $allowJs ? '-r' : '-x';
+        $script = $hasSep
+            ? '[ -f '.escapeshellarg($path).' ] && [ '.$checkFlag.' '.escapeshellarg($path).' ]'
+            : 'PATH="$PATH:/usr/local/bin:/usr/bin:/bin"; command -v '.escapeshellarg($path).' >/dev/null 2>&1';
+
+        try {
+            $p = new Process(['/bin/sh', '-c', $script], base_path());
+            $p->setTimeout(2);
+            $p->run();
+
+            return $p->isSuccessful();
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    protected function buildEnvironment(string $binary, ?string $nodeBin = null): array
     {
         $env = getenv();
         if (! is_array($env)) {
             $env = [];
         }
 
-        $hasSeparator = str_contains($binary, '/') || str_contains($binary, '\\');
-        $binDir = $hasSeparator ? dirname($binary) : null;
+        $extraDirs = [];
+        foreach ([$binary, $nodeBin] as $bin) {
+            if ($bin && (str_contains($bin, '/') || str_contains($bin, '\\'))) {
+                $extraDirs[] = dirname($bin);
+            }
+        }
 
-        if ($binDir) {
+        if (! empty($extraDirs)) {
             $currentPath = $env['PATH'] ?? $env['Path'] ?? '';
-            $env['PATH'] = $binDir.PATH_SEPARATOR.$currentPath;
+            $env['PATH'] = implode(PATH_SEPARATOR, array_unique($extraDirs)).($currentPath !== '' ? PATH_SEPARATOR.$currentPath : '');
         }
 
         $pm2Home = trim((string) env('PM2_HOME', ''));
-        if ($pm2Home !== '') {
+        if ($pm2Home !== '' && ! str_starts_with($pm2Home, '/path/to/')) {
             $env['PM2_HOME'] = $pm2Home;
+        }
+
+        if (DIRECTORY_SEPARATOR !== '\\' && empty($env['HOME'])) {
+            $env['HOME'] = $env['PM2_HOME'] ?? storage_path('app');
         }
 
         return $env;
@@ -291,7 +435,9 @@ class Pm2Service
             return false;
         }
 
-        return str_contains($path, '/') || str_contains($path, '\\') || str_ends_with($lower, '.js');
+        return str_ends_with($lower, '.js')
+            || str_contains($lower, 'node_modules'.DIRECTORY_SEPARATOR.'pm2'.DIRECTORY_SEPARATOR.'bin'.DIRECTORY_SEPARATOR.'pm2')
+            || str_contains($lower, 'node_modules/pm2/bin/pm2');
     }
 
     /**

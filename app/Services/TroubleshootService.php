@@ -152,7 +152,7 @@ class TroubleshootService
                 'detail' => 'Binary pm2 tidak ditemukan. Web controller tidak dapat menjalankan start/restart engine otomatis.',
                 'can_fix_directly' => false,
                 'actions' => [],
-                'guide' => 'Install PM2 secara global via npm: npm install -g pm2. Kemudian atur di .env: PM2_BIN=/usr/local/bin/pm2 (atau lokasi npm global Anda).',
+                'guide' => 'Install PM2 secara global (npm install -g pm2) atau lokal di folder baileys (cd '.base_path('baileys').' && npm install pm2). Jika dipasang global di lokasi kustom (Plesk/NVM), atur PM2_NODE_BIN & PM2_BIN di .env (cek via SSH: which node && which pm2).',
             ];
         }
 
