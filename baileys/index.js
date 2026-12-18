@@ -1151,10 +1151,15 @@ const server = app.listen(PORT, HOST, () => {
 
 function shutdown(signal) {
   console.log(`Received ${signal}, shutting down gracefully...`);
+  try {
+    if (typeof server.closeAllConnections === "function") {
+      server.closeAllConnections();
+    }
+  } catch (_) {}
   server.close(() => {
     process.exit(0);
   });
-  setTimeout(() => process.exit(0), 5000).unref();
+  setTimeout(() => process.exit(0), 1500).unref();
 }
 
 process.on("SIGINT", () => shutdown("SIGINT"));

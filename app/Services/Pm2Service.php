@@ -38,19 +38,7 @@ class Pm2Service
         $this->clearHealthCache();
 
         if ($result['ok']) {
-            $isHealthy = $this->waitForHealth(true, 4);
-            if ($isHealthy) {
-                return ['ok' => true, 'message' => "Proses {$target} berhasil dijalankan."];
-            }
-
-            $recentError = $this->getRecentPm2Error();
-            $url = (string) env('BAILEYS_V7_API_URL', 'http://127.0.0.1:3000');
-            $msg = "Perintah start PM2 terkirim, namun engine belum merespons di {$url}.";
-            if ($recentError) {
-                $msg .= " Error log: {$recentError}";
-            }
-
-            return ['ok' => false, 'message' => $msg];
+            return $this->awaitStartupHealth('start', $target);
         }
 
         return ['ok' => false, 'message' => "Gagal menjalankan {$target}: ".$result['output']];
@@ -70,22 +58,55 @@ class Pm2Service
         $this->clearHealthCache();
 
         if ($result['ok']) {
-            $isHealthy = $this->waitForHealth(true, 4);
-            if ($isHealthy) {
-                return ['ok' => true, 'message' => "Proses {$target} berhasil di-restart."];
-            }
-
-            $recentError = $this->getRecentPm2Error();
-            $url = (string) env('BAILEYS_V7_API_URL', 'http://127.0.0.1:3000');
-            $msg = "Perintah restart PM2 terkirim, namun engine belum merespons di {$url}.";
-            if ($recentError) {
-                $msg .= " Error log: {$recentError}";
-            }
-
-            return ['ok' => false, 'message' => $msg];
+            return $this->awaitStartupHealth('restart', $target);
         }
 
         return ['ok' => false, 'message' => "Gagal me-restart {$target}: ".$result['output']];
+    }
+
+    protected function awaitStartupHealth(string $action, string $target): array
+    {
+        if ($this->waitForHealth(true, 10)) {
+            $verb = $action === 'start' ? 'dijalankan' : 'di-restart';
+
+            return ['ok' => true, 'message' => "Proses {$target} berhasil {$verb}."];
+        }
+
+        $url = (string) env('BAILEYS_V7_API_URL', 'http://127.0.0.1:3000');
+        $msg = "Perintah {$action} PM2 terkirim, namun engine belum merespons di {$url}.";
+
+        $listeningUrl = $this->getLastListeningUrl();
+        if ($listeningUrl && rtrim($listeningUrl, '/') !== rtrim($url, '/')) {
+            $msg .= " Terdeteksi engine berjalan di {$listeningUrl} (cek BAILEYS_V7_API_URL / BAILEYS_V7_PORT di .env).";
+        }
+
+        $recentError = $this->getRecentPm2Error(4, includePm2CliFallback: true);
+        if ($recentError) {
+            $msg .= " Error log: {$recentError}";
+        }
+
+        return ['ok' => false, 'message' => $msg];
+    }
+
+    protected function getLastListeningUrl(): ?string
+    {
+        $outLog = storage_path('logs/pm2-baileys-out.log');
+        if (! $this->safeIsFile($outLog)) {
+            return null;
+        }
+
+        try {
+            $content = @file_get_contents($outLog);
+            if (! $content) {
+                return null;
+            }
+            if (preg_match_all('/running on (https?:\/\/[^\s]+)/i', $content, $matches) && ! empty($matches[1])) {
+                return trim((string) end($matches[1]));
+            }
+        } catch (Throwable) {
+        }
+
+        return null;
     }
 
     public function kill(?string $app = null): array
@@ -108,28 +129,33 @@ class Pm2Service
         return ['ok' => false, 'message' => "Gagal mematikan {$target}: ".$result['output']];
     }
 
-    public function getRecentPm2Error(int $lines = 4): ?string
+    public function getRecentPm2Error(int $lines = 4, bool $includePm2CliFallback = false): ?string
     {
         $logFile = storage_path('logs/pm2-baileys-error.log');
-        if (! $this->safeIsFile($logFile)) {
-            return null;
+        if ($this->safeIsFile($logFile)) {
+            try {
+                $content = @file_get_contents($logFile);
+                if ($content) {
+                    $allLines = array_values(array_filter(array_map('trim', explode("\n", $content))));
+                    if (! empty($allLines)) {
+                        return implode("\n", array_slice($allLines, -$lines));
+                    }
+                }
+            } catch (Throwable) {
+            }
         }
 
-        try {
-            $content = @file_get_contents($logFile);
-            if (! $content) {
-                return null;
+        if ($includePm2CliFallback) {
+            try {
+                $res = $this->runPm2(['logs', $this->appName, '--err', '--lines', (string) $lines, '--nostream']);
+                if ($res['ok'] && ! empty($res['output'])) {
+                    return $res['output'];
+                }
+            } catch (Throwable) {
             }
-            $allLines = array_values(array_filter(array_map('trim', explode("\n", $content))));
-            if (empty($allLines)) {
-                return null;
-            }
-            $slice = array_slice($allLines, -$lines);
-
-            return implode("\n", $slice);
-        } catch (Throwable) {
-            return null;
         }
+
+        return null;
     }
 
     protected function clearHealthCache(): void
