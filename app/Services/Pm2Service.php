@@ -64,12 +64,27 @@ class Pm2Service
         return ['ok' => false, 'message' => "Gagal me-restart {$target}: ".$result['output']];
     }
 
-    protected function awaitStartupHealth(string $action, string $target): array
+    protected function awaitStartupHealth(string $action, string $target, bool $allowDaemonReset = true): array
     {
         if ($this->waitForHealth(true, 10)) {
             $verb = $action === 'start' ? 'dijalankan' : 'di-restart';
 
             return ['ok' => true, 'message' => "Proses {$target} berhasil {$verb}."];
+        }
+
+        $recentError = $this->getRecentPm2Error(6, includePm2CliFallback: true);
+
+        // Self-heal stale PM2 daemon left over from an older Node/PM2 installation
+        if ($allowDaemonReset && $recentError && str_contains($recentError, 'ProcessContainerFork.js')) {
+            $this->runPm2(['kill']);
+            usleep(500_000);
+            if ($this->safeIsFile($this->ecosystemPath)) {
+                $retry = $this->runPm2(['start', $this->ecosystemPath, '--only', $target, '--update-env']);
+                $this->clearHealthCache();
+                if ($retry['ok']) {
+                    return $this->awaitStartupHealth('start', $target, allowDaemonReset: false);
+                }
+            }
         }
 
         $url = (string) env('BAILEYS_V7_API_URL', 'http://127.0.0.1:3000');
@@ -80,7 +95,6 @@ class Pm2Service
             $msg .= " Terdeteksi engine berjalan di {$listeningUrl} (cek BAILEYS_V7_API_URL / BAILEYS_V7_PORT di .env).";
         }
 
-        $recentError = $this->getRecentPm2Error(4, includePm2CliFallback: true);
         if ($recentError) {
             $msg .= " Error log: {$recentError}";
         }
