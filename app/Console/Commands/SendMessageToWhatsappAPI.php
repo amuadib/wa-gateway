@@ -197,18 +197,14 @@ class SendMessageToWhatsappAPI extends Command
                     ->toArray();
             }
 
-            $fallbackAttempts = 0;
-            $maxFallbackAttempts = 1;
+            $candidates = array_values(array_unique($candidates));
 
             foreach ($candidates as $candidateId) {
-                $isFallback = ($originalSessionId !== null) || (count($triedIds) > 0);
-                if ($isFallback && $fallbackAttempts >= $maxFallbackAttempts) {
-                    break;
-                }
-                if ($isFallback) {
-                    $fallbackAttempts++;
+                if (in_array($candidateId, $triedIds, true)) {
+                    continue;
                 }
 
+                $isFallback = ($originalSessionId !== null) || (count($triedIds) > 0);
                 $triedIds[] = $candidateId;
 
                 $res = $this->dispatchToBaileys($candidateId, $number, (string) $message->message);
