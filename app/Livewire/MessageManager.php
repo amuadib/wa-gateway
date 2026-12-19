@@ -404,12 +404,12 @@ class MessageManager extends Component
                 ->latest('created_at')
             : $this->baseQuery();
 
-        $rows = $query->get(['id', 'sessionId', 'name', 'number', 'is_group', 'sender', 'message', 'media_type', 'media_path', 'status', 'error', 'created_at']);
+        $rows = $query->get(['id', 'sessionId', 'name', 'number', 'is_group', 'sender', 'message', 'media_type', 'media_path', 'status', 'error', 'retry_history', 'created_at']);
         $filename = 'pesan-wa-' . now()->format('Ymd-His') . '.csv';
 
         return response()->streamDownload(function () use ($rows) {
             $out = fopen('php://output', 'w');
-            fputcsv($out, ['ID', 'Device', 'Tipe', 'Nama/Grup', 'Tujuan/JID', 'Pengirim (Grup)', 'Pesan', 'Media', 'Status', 'Error', 'Waktu']);
+            fputcsv($out, ['ID', 'Device', 'Tipe', 'Nama/Grup', 'Tujuan/JID', 'Pengirim (Grup)', 'Pesan', 'Media', 'Status', 'Error', 'Riwayat Retry', 'Waktu']);
             foreach ($rows as $row) {
                 $num = (string) $row->number;
                 $isGrp = (bool) ($row->is_group || str_ends_with($num, '@g.us'));
@@ -417,6 +417,12 @@ class MessageManager extends Component
                 $formattedNum = ($isGrp || $isLid) ? $num : (($num !== '' && $num[0] === '+') ? $num : '+62' . $num);
                 $tipeLabel = $isGrp ? 'Grup WA' : ($isLid ? 'Personal (LID)' : 'Personal');
                 $mediaInfo = $row->media_type ? ucfirst($row->media_type) . ($row->media_path ? ' (' . asset('storage/' . $row->media_path) . ')' : '') : '';
+                $retrySummary = '';
+                if (is_array($row->retry_history) && count($row->retry_history) > 0) {
+                    $retrySummary = collect($row->retry_history)->map(function ($item) {
+                        return '#' . ($item['attempt'] ?? '?') . ' ' . ($item['sessionId'] ?? '-') . ' [' . strtoupper($item['status'] ?? '-') . ']: ' . ($item['reason'] ?? '');
+                    })->implode(' | ');
+                }
                 fputcsv($out, [
                     $row->id,
                     $row->sessionId,
@@ -428,6 +434,7 @@ class MessageManager extends Component
                     $mediaInfo,
                     $row->status,
                     $row->error,
+                    $retrySummary,
                     $row->created_at,
                 ]);
             }

@@ -154,7 +154,19 @@
                             </td>
                             <td class="px-3 py-3 align-top whitespace-nowrap">
                                 <div class="text-xs font-medium text-slate-800 dark:text-slate-200">{{ $tokens[$m->token] ?? Str::limit($m->token, 14) }}</div>
-                                <div class="text-[11px] text-slate-400 dark:text-slate-500">{{ $m->sessionId ?: 'Auto device' }}</div>
+                                <div class="text-[11px] text-slate-400 dark:text-slate-500 flex items-center gap-1.5">
+                                    <span>{{ $m->sessionId ?: 'Auto device' }}</span>
+                                    @if($m->has_retry_history)
+                                        <button
+                                            type="button"
+                                            wire:click="openViewModal({{ $m->id }})"
+                                            class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.2 text-[10px] font-medium transition {{ $m->was_rerouted ? 'bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 ring-1 ring-inset ring-indigo-200 dark:ring-indigo-500/20 hover:bg-indigo-100' : 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 ring-1 ring-inset ring-amber-200 dark:ring-amber-500/20 hover:bg-amber-100' }}"
+                                            title="Klik untuk melihat riwayat retry & pengalihan device"
+                                        >
+                                            <span>{{ $m->was_rerouted ? 'Dialihkan' : 'Retry' }} ({{ $m->retry_count }}x)</span>
+                                        </button>
+                                    @endif
+                                </div>
                             </td>
                             <td class="px-3 py-3 align-top whitespace-nowrap">
                                 @if($isGrp)
@@ -575,6 +587,47 @@
                         <div class="rounded-lg border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-3 text-rose-700 dark:text-rose-300">
                             <div class="font-semibold mb-0.5">Pesan Error</div>
                             <p class="font-mono text-[11px] break-all">{{ $viewingMessage->error }}</p>
+                        </div>
+                    @endif
+
+                    @if($viewingMessage->has_retry_history)
+                        <div class="rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/40 p-3.5">
+                            <div class="flex items-center justify-between mb-2.5">
+                                <span class="font-semibold text-slate-800 dark:text-slate-100">Riwayat Retry &amp; Pengalihan Device</span>
+                                <span class="rounded-full bg-slate-200/70 dark:bg-slate-700 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300 tabular-nums">{{ $viewingMessage->retry_count }} percobaan</span>
+                            </div>
+                            <div class="space-y-2 max-h-48 overflow-y-auto pr-1">
+                                @foreach($viewingMessage->retry_history as $attempt)
+                                    @php
+                                        $isOk = ($attempt['status'] ?? '') === 'success';
+                                        $isFb = !empty($attempt['is_fallback']);
+                                    @endphp
+                                    <div class="rounded-lg border {{ $isOk ? 'border-emerald-200/70 dark:border-emerald-500/25 bg-emerald-50/50 dark:bg-emerald-500/5' : 'border-rose-200/70 dark:border-rose-500/25 bg-white dark:bg-slate-900/60' }} p-2.5">
+                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                            <div class="flex items-center gap-1.5">
+                                                <span class="inline-flex items-center justify-center rounded bg-slate-200/80 dark:bg-slate-700 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 dark:text-slate-200 tabular-nums">#{{ $attempt['attempt'] ?? $loop->iteration }}</span>
+                                                <span class="font-semibold text-slate-900 dark:text-white">{{ $attempt['sessionId'] ?? '—' }}</span>
+                                                @if($isFb)
+                                                    <span class="rounded bg-indigo-50 dark:bg-indigo-500/10 px-1.5 py-0.2 text-[10px] font-medium text-indigo-700 dark:text-indigo-300 ring-1 ring-inset ring-indigo-200 dark:ring-indigo-500/20">Fallback Kelompok</span>
+                                                @else
+                                                    <span class="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.2 text-[10px] font-medium text-slate-600 dark:text-slate-400">Utama</span>
+                                                @endif
+                                                <span class="rounded-full px-1.5 py-0.2 text-[10px] font-medium {{ $isOk ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300' : 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300' }}">
+                                                    {{ $isOk ? 'Berhasil' : 'Gagal' }}
+                                                </span>
+                                            </div>
+                                            @if(!empty($attempt['at']))
+                                                <span class="text-[10px] text-slate-400 dark:text-slate-500 tabular-nums">{{ $attempt['at'] }}</span>
+                                            @endif
+                                        </div>
+                                        @if(!empty($attempt['reason']))
+                                            <p class="mt-1 text-[11px] {{ $isOk ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-600 dark:text-slate-300' }} break-words">
+                                                {{ $attempt['reason'] }}
+                                            </p>
+                                        @endif
+                                    </div>
+                                @endforeach
+                            </div>
                         </div>
                     @endif
                 </div>

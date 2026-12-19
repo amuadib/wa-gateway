@@ -373,7 +373,14 @@
                                 @endif
                             </td>
                             <td class="px-5 py-3 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                                {{ $m->sessionId ?: '—' }}
+                                <div class="flex items-center gap-1.5">
+                                    <span>{{ $m->sessionId ?: '—' }}</span>
+                                    @if($m->has_retry_history)
+                                        <span class="rounded-full px-1.5 py-0.2 text-[9px] font-medium {{ $m->was_rerouted ? 'bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 ring-1 ring-inset ring-indigo-200 dark:ring-indigo-500/20' : 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 ring-1 ring-inset ring-amber-200 dark:ring-amber-500/20' }}">
+                                            {{ $m->was_rerouted ? 'Dialihkan' : 'Retry' }} {{ $m->retry_count }}x
+                                        </span>
+                                    @endif
+                                </div>
                             </td>
                             <td class="px-5 py-3 whitespace-nowrap">
                                 @if($m->sent == 0)

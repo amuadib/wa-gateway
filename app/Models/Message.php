@@ -15,6 +15,7 @@ class Message extends Model
     protected $casts = [
         'is_group' => 'boolean',
         'sent' => 'integer',
+        'retry_history' => 'array',
     ];
 
     public function app(): BelongsTo
@@ -100,5 +101,39 @@ class Message extends Model
     public function getIsImageMediaAttribute(): bool
     {
         return $this->media_type === 'image';
+    }
+
+    /**
+     * Determine whether the message has recorded retry/failover attempts.
+     */
+    public function getHasRetryHistoryAttribute(): bool
+    {
+        return is_array($this->retry_history) && count($this->retry_history) > 0;
+    }
+
+    /**
+     * Get total recorded attempt count for the message.
+     */
+    public function getRetryCountAttribute(): int
+    {
+        return is_array($this->retry_history) ? count($this->retry_history) : 0;
+    }
+
+    /**
+     * Determine whether the message succeeded via fallback to another device in the same group.
+     */
+    public function getWasReroutedAttribute(): bool
+    {
+        if (! is_array($this->retry_history)) {
+            return false;
+        }
+
+        foreach ($this->retry_history as $entry) {
+            if (! empty($entry['is_fallback']) && ($entry['status'] ?? '') === 'success') {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
